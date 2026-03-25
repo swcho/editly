@@ -1,0 +1,987 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/mifi/editly/editly.schema.json",
+  "title": "Editly Edit Spec",
+  "description": "Editly 영상 편집 명세 스키마 (JSON5 포맷 지원)",
+  "type": "object",
+  "required": ["outPath", "clips"],
+  "additionalProperties": false,
+  "properties": {
+    "outPath": {
+      "type": "string",
+      "description": "출력 파일 경로. .mp4, .mkv, .gif 확장자 지원",
+      "examples": ["./output.mp4", "./output.gif", "./output.mkv"]
+    },
+    "width": {
+      "type": "number",
+      "description": "출력 영상 너비 (픽셀). 미지정 시 기본값 640",
+      "minimum": 1,
+      "default": 640,
+      "examples": [1280, 1920, 720]
+    },
+    "height": {
+      "type": "number",
+      "description": "출력 영상 높이 (픽셀). 미지정 시 첫 번째 영상의 비율에 따라 자동 결정",
+      "minimum": 1,
+      "examples": [720, 1080, 1280]
+    },
+    "fps": {
+      "type": "number",
+      "description": "출력 영상 프레임 레이트. 미지정 시 첫 번째 영상의 FPS 또는 25",
+      "minimum": 1,
+      "examples": [24, 25, 30, 60]
+    },
+    "customOutputArgs": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "ffmpeg 출력 코덱/포맷 인수를 직접 지정. 기본값은 h264",
+      "examples": [["-compression_level", "5", "-qscale", "60", "-vcodec", "libwebp"]]
+    },
+    "allowRemoteRequests": {
+      "type": "boolean",
+      "description": "원격 URL을 파일 경로로 허용할지 여부",
+      "default": false
+    },
+    "fast": {
+      "type": "boolean",
+      "description": "빠른 미리보기 모드 (저해상도, 낮은 FPS). 최종 렌더링에는 사용 금지",
+      "default": false
+    },
+    "verbose": {
+      "type": "boolean",
+      "description": "상세 로그 출력 여부",
+      "default": false
+    },
+    "enableFfmpegLog": {
+      "type": "boolean",
+      "description": "ffmpeg 로그 출력 여부. verbose가 true이면 자동으로 활성화",
+      "default": false
+    },
+    "keepTmp": {
+      "type": "boolean",
+      "description": "임시 파일을 삭제하지 않고 유지 (디버깅용)",
+      "default": false
+    },
+    "ffmpegPath": {
+      "type": "string",
+      "description": "ffmpeg 실행 파일 경로. PATH에 등록된 경우 생략 가능",
+      "default": "ffmpeg"
+    },
+    "ffprobePath": {
+      "type": "string",
+      "description": "ffprobe 실행 파일 경로. PATH에 등록된 경우 생략 가능",
+      "default": "ffprobe"
+    },
+    "defaults": {
+      "$ref": "#/definitions/DefaultOptions",
+      "description": "모든 클립과 레이어에 적용되는 기본값"
+    },
+    "clips": {
+      "type": "array",
+      "description": "순서대로 재생되는 클립 목록. 최소 1개 이상 필요",
+      "minItems": 1,
+      "items": { "$ref": "#/definitions/Clip" }
+    },
+    "audioFilePath": {
+      "type": "string",
+      "description": "전체 영상에 적용할 배경 음악 파일 경로"
+    },
+    "backgroundAudioVolume": {
+      "description": "audioFilePath로 지정된 배경 음악의 볼륨",
+      "oneOf": [
+        { "type": "number", "minimum": 0 },
+        { "type": "string" }
+      ]
+    },
+    "loopAudio": {
+      "type": "boolean",
+      "description": "오디오 파일이 영상보다 짧을 때 반복 재생할지 여부",
+      "default": false
+    },
+    "keepSourceAudio": {
+      "type": "boolean",
+      "description": "클립 원본 오디오를 유지할지 여부",
+      "default": false
+    },
+    "clipsAudioVolume": {
+      "description": "audioTracks 대비 클립 오디오의 상대 볼륨",
+      "oneOf": [
+        { "type": "number", "minimum": 0 },
+        { "type": "string" }
+      ],
+      "default": 1
+    },
+    "outputVolume": {
+      "description": "최종 출력 볼륨 조정. 숫자(예: 0.5) 또는 dB 문자열(예: '-10dB') 사용 가능",
+      "oneOf": [
+        { "type": "number", "minimum": 0 },
+        { "type": "string", "examples": ["0.5", "-10dB", "2dB"] }
+      ],
+      "default": 1
+    },
+    "audioTracks": {
+      "type": "array",
+      "description": "영상 전체에 걸쳐 재생되는 독립적인 오디오 트랙 목록",
+      "items": { "$ref": "#/definitions/AudioTrack" },
+      "default": []
+    },
+    "audioNorm": {
+      "$ref": "#/definitions/AudioNormalizationOptions",
+      "description": "오디오 정규화 설정 (Audio Ducking 등에 활용)"
+    }
+  },
+  "definitions": {
+    "DefaultOptions": {
+      "type": "object",
+      "description": "클립과 레이어에 적용되는 기본값 설정",
+      "additionalProperties": false,
+      "properties": {
+        "duration": {
+          "type": "number",
+          "description": "클립 기본 재생 시간 (초). 각 클립에서 duration을 지정하지 않은 경우 사용",
+          "minimum": 0,
+          "default": 4
+        },
+        "transition": {
+          "description": "클립 기본 트랜지션. null로 설정하면 트랜지션 비활성화",
+          "oneOf": [
+            { "$ref": "#/definitions/TransitionOptions" },
+            { "type": "null" }
+          ]
+        },
+        "layer": {
+          "$ref": "#/definitions/DefaultLayerOptions",
+          "description": "모든 레이어에 상속되는 기본 레이어 옵션"
+        },
+        "layerType": {
+          "$ref": "#/definitions/DefaultLayerTypeOptions",
+          "description": "레이어 타입별 기본값. 키는 레이어 타입 문자열"
+        }
+      }
+    },
+    "DefaultLayerOptions": {
+      "type": "object",
+      "description": "모든 레이어에 적용되는 기본 옵션",
+      "properties": {
+        "fontPath": {
+          "type": "string",
+          "description": "기본 폰트 파일 경로 (.ttf). 미지정 시 시스템 폰트 사용"
+        },
+        "backgroundColor": {
+          "type": "string",
+          "description": "배경색"
+        }
+      },
+      "additionalProperties": true
+    },
+    "DefaultLayerTypeOptions": {
+      "type": "object",
+      "description": "레이어 타입별 기본값 맵. 각 키는 레이어 type 문자열",
+      "properties": {
+        "video": { "type": "object", "description": "video 레이어 기본값" },
+        "audio": { "type": "object", "description": "audio 레이어 기본값" },
+        "detached-audio": { "type": "object", "description": "detached-audio 레이어 기본값" },
+        "image": { "type": "object", "description": "image 레이어 기본값" },
+        "image-overlay": { "type": "object", "description": "image-overlay 레이어 기본값" },
+        "title": { "type": "object", "description": "title 레이어 기본값" },
+        "subtitle": { "type": "object", "description": "subtitle 레이어 기본값" },
+        "title-background": { "type": "object", "description": "title-background 레이어 기본값" },
+        "news-title": { "type": "object", "description": "news-title 레이어 기본값" },
+        "slide-in-text": { "type": "object", "description": "slide-in-text 레이어 기본값" },
+        "fill-color": { "type": "object", "description": "fill-color 레이어 기본값" },
+        "pause": { "type": "object", "description": "pause 레이어 기본값" },
+        "radial-gradient": { "type": "object", "description": "radial-gradient 레이어 기본값" },
+        "linear-gradient": { "type": "object", "description": "linear-gradient 레이어 기본값" },
+        "rainbow-colors": { "type": "object", "description": "rainbow-colors 레이어 기본값" },
+        "canvas": { "type": "object", "description": "canvas 레이어 기본값" },
+        "fabric": { "type": "object", "description": "fabric 레이어 기본값" },
+        "gl": { "type": "object", "description": "gl 레이어 기본값" }
+      },
+      "additionalProperties": { "type": "object" }
+    },
+    "TransitionOptions": {
+      "type": "object",
+      "description": "클립 간 트랜지션 설정",
+      "additionalProperties": false,
+      "properties": {
+        "duration": {
+          "type": "number",
+          "description": "트랜지션 지속 시간 (초). 0으로 설정하면 트랜지션 없음",
+          "minimum": 0,
+          "default": 0.5
+        },
+        "name": {
+          "type": "string",
+          "description": "트랜지션 이름. gl-transitions 라이브러리의 모든 트랜지션 또는 내장 타입 사용 가능",
+          "default": "random",
+          "examples": [
+            "random", "dummy",
+            "fade", "fadecolor", "fadegrayscale",
+            "directional-left", "directional-right", "directional-up", "directional-down",
+            "directional", "directionalwarp", "directionalwipe",
+            "crosswarp", "crosszoom", "CrossZoom",
+            "dreamyzoom", "DreamyZoom",
+            "simplezoom", "SimpleZoom",
+            "cube", "doorway", "circle", "circleopen",
+            "colorphase", "kaleidoscope", "morph",
+            "pixelize", "ripple", "squeeze", "swap",
+            "wind", "windowblinds", "windowslice",
+            "wipeDown", "wipeLeft", "wipeRight", "wipeUp",
+            "Bounce", "BowTieHorizontal", "BowTieVertical",
+            "CircleCrop", "GlitchDisplace", "GlitchMemories",
+            "GridFlip", "InvertedPageCurl", "LinearBlur",
+            "Mosaic", "PolkaDotsCurtain", "Radial",
+            "Swirl", "WaterDrop", "ZoomInCircles",
+            "heart", "hexagonalize", "luma", "perlin"
+          ]
+        },
+        "audioOutCurve": {
+          "type": "string",
+          "description": "오디오 크로스페이드 페이드 아웃 곡선 타입",
+          "default": "tri",
+          "enum": [
+            "tri", "qsin", "hsin", "esin", "log", "ipar",
+            "qua", "cub", "squ", "cbr", "par", "exp",
+            "iqsin", "ihsin", "dese", "desi", "losi", "nofade"
+          ]
+        },
+        "audioInCurve": {
+          "type": "string",
+          "description": "오디오 크로스페이드 페이드 인 곡선 타입",
+          "default": "tri",
+          "enum": [
+            "tri", "qsin", "hsin", "esin", "log", "ipar",
+            "qua", "cub", "squ", "cbr", "par", "exp",
+            "iqsin", "ihsin", "dese", "desi", "losi", "nofade"
+          ]
+        },
+        "easing": {
+          "description": "이징 함수 이름. null로 설정하면 선형(no easing)",
+          "oneOf": [
+            {
+              "type": "string",
+              "examples": ["linear", "easeIn", "easeOut", "easeInOut", "easeOutExpo"]
+            },
+            { "type": "null" }
+          ]
+        },
+        "params": {
+          "type": "object",
+          "description": "트랜지션에 전달되는 추가 파라미터 (gl-transitions 파라미터)",
+          "examples": [{ "direction": [1, 0] }, { "smoothness": 0.5 }],
+          "additionalProperties": true
+        }
+      }
+    },
+    "Clip": {
+      "type": "object",
+      "description": "순서대로 재생되는 영상의 한 구간",
+      "required": ["layers"],
+      "additionalProperties": false,
+      "properties": {
+        "duration": {
+          "type": "number",
+          "description": "클립 재생 시간 (초). 미지정 시 첫 번째 비디오 레이어의 길이 또는 defaults.duration",
+          "minimum": 0
+        },
+        "transition": {
+          "description": "이 클립의 끝에서 다음 클립으로 넘어갈 때 사용할 트랜지션. null은 트랜지션 없음",
+          "oneOf": [
+            { "$ref": "#/definitions/TransitionOptions" },
+            { "type": "null" }
+          ]
+        },
+        "layers": {
+          "description": "클립을 구성하는 레이어 목록 (아래 레이어부터 위로 겹쳐짐). 단일 객체도 허용",
+          "oneOf": [
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/definitions/Layer" }
+            },
+            { "$ref": "#/definitions/Layer" }
+          ]
+        }
+      }
+    },
+    "Layer": {
+      "description": "클립을 구성하는 레이어. type 필드로 종류를 구분",
+      "oneOf": [
+        { "$ref": "#/definitions/VideoLayer" },
+        { "$ref": "#/definitions/AudioLayer" },
+        { "$ref": "#/definitions/DetachedAudioLayer" },
+        { "$ref": "#/definitions/ImageLayer" },
+        { "$ref": "#/definitions/ImageOverlayLayer" },
+        { "$ref": "#/definitions/TitleLayer" },
+        { "$ref": "#/definitions/SubtitleLayer" },
+        { "$ref": "#/definitions/TitleBackgroundLayer" },
+        { "$ref": "#/definitions/NewsTitleLayer" },
+        { "$ref": "#/definitions/SlideInTextLayer" },
+        { "$ref": "#/definitions/FillColorLayer" },
+        { "$ref": "#/definitions/PauseLayer" },
+        { "$ref": "#/definitions/RadialGradientLayer" },
+        { "$ref": "#/definitions/LinearGradientLayer" },
+        { "$ref": "#/definitions/RainbowColorsLayer" },
+        { "$ref": "#/definitions/GlLayer" },
+        { "$ref": "#/definitions/EditlyBannerLayer" }
+      ]
+    },
+    "BaseLayer": {
+      "type": "object",
+      "description": "모든 레이어의 공통 속성",
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "레이어 타입"
+        },
+        "start": {
+          "type": "number",
+          "description": "이 레이어가 클립 내에서 시작되는 시간 (초)",
+          "minimum": 0
+        },
+        "stop": {
+          "type": "number",
+          "description": "이 레이어가 클립 내에서 끝나는 시간 (초)",
+          "minimum": 0
+        }
+      }
+    },
+    "VideoLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "동영상 레이어. clip.duration이 지정되면 영상이 자동으로 빠르게/느리게 재생됨",
+      "required": ["type", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "video" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "path": {
+          "type": "string",
+          "description": "동영상 파일 경로 또는 URL (allowRemoteRequests: true 필요)"
+        },
+        "resizeMode": { "$ref": "#/definitions/ResizeMode" },
+        "cutFrom": {
+          "type": "number",
+          "description": "동영상을 자를 시작 시간 (초)",
+          "minimum": 0,
+          "default": 0
+        },
+        "cutTo": {
+          "type": "number",
+          "description": "동영상을 자를 끝 시간 (초). 미지정 시 영상 끝까지",
+          "minimum": 0
+        },
+        "width": {
+          "type": "number",
+          "description": "화면 너비 대비 레이어 너비 (0~1)",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 1
+        },
+        "height": {
+          "type": "number",
+          "description": "화면 높이 대비 레이어 높이 (0~1)",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 1
+        },
+        "left": {
+          "type": "number",
+          "description": "화면 너비 대비 X 위치 (0~1)",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0
+        },
+        "top": {
+          "type": "number",
+          "description": "화면 높이 대비 Y 위치 (0~1)",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0
+        },
+        "originX": { "$ref": "#/definitions/OriginX" },
+        "originY": { "$ref": "#/definitions/OriginY" },
+        "mixVolume": {
+          "description": "다른 오디오 트랙과 믹싱할 때의 상대 볼륨",
+          "oneOf": [
+            { "type": "number", "minimum": 0 },
+            { "type": "string" }
+          ],
+          "default": 1
+        },
+        "zoomDirection": { "$ref": "#/definitions/ZoomDirection" },
+        "zoomAmount": { "$ref": "#/definitions/ZoomAmount" },
+        "backgroundColor": {
+          "type": "string",
+          "description": "레이어 배경색"
+        }
+      }
+    },
+    "AudioLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "오디오 레이어. 같은 클립의 다른 오디오 레이어와 믹싱됨",
+      "required": ["type", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "audio" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "path": {
+          "type": "string",
+          "description": "오디오 파일 경로"
+        },
+        "cutFrom": {
+          "type": "number",
+          "description": "오디오를 자를 시작 시간 (초)",
+          "minimum": 0,
+          "default": 0
+        },
+        "cutTo": {
+          "type": "number",
+          "description": "오디오를 자를 끝 시간 (초). 미지정 시 clip.duration까지",
+          "minimum": 0
+        },
+        "mixVolume": {
+          "description": "다른 오디오 트랙과 믹싱할 때의 상대 볼륨",
+          "oneOf": [
+            { "type": "number", "minimum": 0 },
+            { "type": "string" }
+          ],
+          "default": 1
+        }
+      }
+    },
+    "DetachedAudioLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "분리된 오디오 레이어. audioTracks와 동일하지만 start 시간이 클립 기준. 클립 경계를 넘어 계속 재생됨",
+      "required": ["type", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "detached-audio" },
+        "start": {
+          "type": "number",
+          "description": "클립 시작 기준 오디오 시작 시간 (초)",
+          "minimum": 0,
+          "default": 0
+        },
+        "stop": { "type": "number", "minimum": 0 },
+        "path": {
+          "type": "string",
+          "description": "오디오 파일 경로"
+        },
+        "cutFrom": {
+          "type": "number",
+          "description": "오디오를 자를 시작 시간 (초)",
+          "minimum": 0,
+          "default": 0
+        },
+        "cutTo": {
+          "type": "number",
+          "description": "오디오를 자를 끝 시간 (초)",
+          "minimum": 0
+        },
+        "mixVolume": {
+          "description": "상대 볼륨",
+          "oneOf": [
+            { "type": "number", "minimum": 0 },
+            { "type": "string" }
+          ],
+          "default": 1
+        }
+      }
+    },
+    "ImageLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "전체 화면 이미지 레이어",
+      "required": ["type", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "image" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "path": {
+          "type": "string",
+          "description": "이미지 파일 경로 (JPEG, PNG, GIF, SVG 등)"
+        },
+        "resizeMode": { "$ref": "#/definitions/ResizeMode" },
+        "zoomDirection": { "$ref": "#/definitions/ZoomDirection" },
+        "zoomAmount": { "$ref": "#/definitions/ZoomAmount" },
+        "duration": {
+          "type": "number",
+          "description": "이미지 표시 시간 (초, 내부 옵션)",
+          "minimum": 0
+        }
+      }
+    },
+    "ImageOverlayLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "지정된 위치와 크기로 배치되는 이미지 오버레이 레이어. 애니메이션 GIF는 video 레이어 사용 권장",
+      "required": ["type", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "image-overlay" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "path": {
+          "type": "string",
+          "description": "이미지 파일 경로 (PNG, SVG 등)"
+        },
+        "position": { "$ref": "#/definitions/Position" },
+        "width": {
+          "type": "number",
+          "description": "화면 너비 대비 이미지 너비 (0~1)",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "height": {
+          "type": "number",
+          "description": "화면 높이 대비 이미지 높이 (0~1)",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "zoomDirection": { "$ref": "#/definitions/ZoomDirection" },
+        "zoomAmount": { "$ref": "#/definitions/ZoomAmount" }
+      }
+    },
+    "TitleLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "짧은 제목 텍스트 레이어. Ken Burns 효과 지원",
+      "required": ["type", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "title" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "text": {
+          "type": "string",
+          "description": "표시할 제목 텍스트 (\\n으로 줄바꿈)"
+        },
+        "textColor": {
+          "type": "string",
+          "description": "텍스트 색상",
+          "default": "#ffffff"
+        },
+        "fontPath": {
+          "type": "string",
+          "description": "폰트 파일 경로 (.ttf)"
+        },
+        "fontFamily": {
+          "type": "string",
+          "description": "폰트 패밀리 이름. fontPath가 있으면 무시됨"
+        },
+        "position": { "$ref": "#/definitions/Position" },
+        "zoomDirection": { "$ref": "#/definitions/ZoomDirection" },
+        "zoomAmount": { "$ref": "#/definitions/ZoomAmount" }
+      }
+    },
+    "SubtitleLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "화면 하단에 표시되는 자막 레이어. 긴 텍스트 지원",
+      "required": ["type", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "subtitle" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "text": {
+          "type": "string",
+          "description": "자막 텍스트"
+        },
+        "textColor": {
+          "type": "string",
+          "description": "텍스트 색상",
+          "default": "#ffffff"
+        },
+        "fontPath": {
+          "type": "string",
+          "description": "폰트 파일 경로 (.ttf)"
+        },
+        "fontFamily": {
+          "type": "string",
+          "description": "폰트 패밀리 이름"
+        },
+        "backgroundColor": {
+          "type": "string",
+          "description": "자막 배경색 (RGBA 지원)",
+          "examples": ["rgba(0,0,0,0.5)", "#000000"]
+        }
+      }
+    },
+    "TitleBackgroundLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "배경이 있는 제목 레이어. 그라디언트 또는 단색 배경 지원",
+      "required": ["type", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "title-background" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "text": {
+          "type": "string",
+          "description": "제목 텍스트 (\\n으로 줄바꿈)"
+        },
+        "textColor": {
+          "type": "string",
+          "description": "텍스트 색상",
+          "default": "#ffffff"
+        },
+        "fontPath": {
+          "type": "string",
+          "description": "폰트 파일 경로 (.ttf)"
+        },
+        "fontFamily": {
+          "type": "string",
+          "description": "폰트 패밀리 이름"
+        },
+        "background": {
+          "description": "배경 레이어 설정. 미지정 시 랜덤 배경",
+          "oneOf": [
+            { "$ref": "#/definitions/RadialGradientLayer" },
+            { "$ref": "#/definitions/LinearGradientLayer" },
+            { "$ref": "#/definitions/FillColorLayer" }
+          ]
+        }
+      }
+    },
+    "NewsTitleLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "뉴스 방송 스타일의 하단 자막 띠 레이어",
+      "required": ["type", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "news-title" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "text": {
+          "type": "string",
+          "description": "뉴스 제목 텍스트"
+        },
+        "textColor": {
+          "type": "string",
+          "description": "텍스트 색상",
+          "default": "#ffffff"
+        },
+        "fontPath": {
+          "type": "string",
+          "description": "폰트 파일 경로 (.ttf)"
+        },
+        "fontFamily": {
+          "type": "string",
+          "description": "폰트 패밀리 이름"
+        },
+        "backgroundColor": {
+          "type": "string",
+          "description": "배경 색상",
+          "default": "#d02a42"
+        },
+        "position": { "$ref": "#/definitions/Position" }
+      }
+    },
+    "SlideInTextLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "화면으로 미끄러져 들어오는 텍스트 애니메이션 레이어",
+      "required": ["type", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "slide-in-text" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "text": {
+          "type": "string",
+          "description": "슬라이드 인 텍스트"
+        },
+        "textColor": {
+          "type": "string",
+          "description": "텍스트 색상"
+        },
+        "fontPath": {
+          "type": "string",
+          "description": "폰트 파일 경로 (.ttf)"
+        },
+        "fontFamily": {
+          "type": "string",
+          "description": "폰트 패밀리 이름"
+        },
+        "fontSize": {
+          "type": "number",
+          "description": "폰트 크기 (0~1, 화면 높이 대비)",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "charSpacing": {
+          "type": "number",
+          "description": "자간"
+        },
+        "color": {
+          "type": "string",
+          "description": "텍스트 색상 (deprecated, textColor 사용 권장)"
+        },
+        "position": { "$ref": "#/definitions/Position" }
+      }
+    },
+    "FillColorLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "단색 배경 레이어",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "fill-color" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "color": {
+          "type": "string",
+          "description": "배경 색상. 미지정 시 랜덤 색상",
+          "examples": ["#ff0000", "red", "rgba(0,0,255,0.5)"]
+        }
+      }
+    },
+    "PauseLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "일시정지 배경 레이어 (fill-color와 동일하게 동작)",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "pause" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "color": {
+          "type": "string",
+          "description": "배경 색상. 미지정 시 랜덤 색상"
+        }
+      }
+    },
+    "RadialGradientLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "방사형(원형) 그라디언트 배경 레이어",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "radial-gradient" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "colors": {
+          "type": "array",
+          "description": "그라디언트 색상 배열 [안쪽 색, 바깥쪽 색]. 미지정 시 랜덤",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "string" },
+          "examples": [["#02aab0", "#00cdac"]]
+        }
+      }
+    },
+    "LinearGradientLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "선형(위→아래) 그라디언트 배경 레이어",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "linear-gradient" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "colors": {
+          "type": "array",
+          "description": "그라디언트 색상 배열 [시작 색, 끝 색]. 미지정 시 랜덤. RGBA 지원 (#rrggbbaa)",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "string" },
+          "examples": [["#02aab0", "#00cdac"], ["#ffffffff", "#ffffff00"]]
+        }
+      }
+    },
+    "RainbowColorsLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "무지개 색상 애니메이션 배경 레이어",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "rainbow-colors" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 }
+      }
+    },
+    "GlLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "GLSL 셰이더를 렌더링하는 레이어. Shadertoy 등의 .frag 파일 사용 가능",
+      "required": ["type", "fragmentPath"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "gl" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "fragmentPath": {
+          "type": "string",
+          "description": "GLSL 프래그먼트 셰이더 파일 경로 (.frag)"
+        },
+        "vertexPath": {
+          "type": "string",
+          "description": "GLSL 버텍스 셰이더 파일 경로 (.vert, 선택사항)"
+        },
+        "speed": {
+          "type": "number",
+          "description": "셰이더 애니메이션 속도 배율",
+          "default": 1
+        }
+      }
+    },
+    "EditlyBannerLayer": {
+      "allOf": [{ "$ref": "#/definitions/BaseLayer" }],
+      "type": "object",
+      "description": "Editly 배너 레이어 (내부용)",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "const": "editly-banner" },
+        "start": { "type": "number", "minimum": 0 },
+        "stop": { "type": "number", "minimum": 0 },
+        "fontPath": {
+          "type": "string",
+          "description": "폰트 파일 경로 (.ttf)"
+        }
+      }
+    },
+    "AudioTrack": {
+      "type": "object",
+      "description": "영상 전체 타임라인에 배치할 수 있는 독립적인 오디오 트랙",
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "오디오 파일 경로"
+        },
+        "mixVolume": {
+          "description": "다른 오디오 트랙 대비 상대 볼륨",
+          "oneOf": [
+            { "type": "number", "minimum": 0 },
+            { "type": "string" }
+          ],
+          "default": 1
+        },
+        "cutFrom": {
+          "type": "number",
+          "description": "오디오 파일을 자를 시작 시간 (초)",
+          "minimum": 0,
+          "default": 0
+        },
+        "cutTo": {
+          "type": "number",
+          "description": "오디오 파일을 자를 끝 시간 (초)",
+          "minimum": 0
+        },
+        "start": {
+          "type": "number",
+          "description": "영상 내에서 이 오디오가 시작되는 시간 (초, 전체 영상 기준)",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "AudioNormalizationOptions": {
+      "type": "object",
+      "description": "오디오 정규화(dynamic audio normalization) 설정. Audio Ducking 구현에 활용 가능",
+      "additionalProperties": false,
+      "properties": {
+        "enable": {
+          "type": "boolean",
+          "description": "오디오 정규화 활성화 여부",
+          "default": false
+        },
+        "gaussSize": {
+          "type": "number",
+          "description": "가우시안 필터 크기 (ffmpeg dynaudnorm 파라미터)",
+          "minimum": 1,
+          "default": 5
+        },
+        "maxGain": {
+          "type": "number",
+          "description": "최대 게인 값 (ffmpeg dynaudnorm 파라미터)",
+          "minimum": 0,
+          "default": 30
+        }
+      }
+    },
+    "ResizeMode": {
+      "type": "string",
+      "description": "이미지/비디오를 화면에 맞추는 방식",
+      "enum": ["contain", "contain-blur", "cover", "stretch"],
+      "default": "contain-blur"
+    },
+    "Position": {
+      "description": "레이어 위치. 문자열 키워드 또는 좌표 객체로 지정",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "top", "top-left", "top-right",
+            "center", "center-left", "center-right",
+            "bottom", "bottom-left", "bottom-right"
+          ],
+          "description": "위치 키워드"
+        },
+        {
+          "type": "object",
+          "description": "커스텀 좌표 위치. {x:0, y:0}이 좌측 상단, {x:1, y:1}이 우측 하단",
+          "required": ["x", "y"],
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "type": "number",
+              "description": "화면 너비 대비 X 위치 (0~1)"
+            },
+            "y": {
+              "type": "number",
+              "description": "화면 높이 대비 Y 위치 (0~1)"
+            },
+            "originX": { "$ref": "#/definitions/OriginX" },
+            "originY": { "$ref": "#/definitions/OriginY" }
+          }
+        }
+      ]
+    },
+    "OriginX": {
+      "type": "string",
+      "description": "X축 기준점 (앵커)",
+      "enum": ["left", "center", "right"],
+      "default": "left"
+    },
+    "OriginY": {
+      "type": "string",
+      "description": "Y축 기준점 (앵커)",
+      "enum": ["top", "center", "bottom"],
+      "default": "top"
+    },
+    "ZoomDirection": {
+      "description": "Ken Burns 효과의 줌 방향. null로 비활성화",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["in", "out", "left", "right"],
+          "description": "줌 방향"
+        },
+        { "type": "null", "description": "Ken Burns 효과 비활성화" }
+      ]
+    },
+    "ZoomAmount": {
+      "type": "number",
+      "description": "Ken Burns 효과의 줌 양",
+      "minimum": 0,
+      "default": 0.1
+    }
+  }
+}
